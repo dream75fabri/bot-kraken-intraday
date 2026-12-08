@@ -13,7 +13,8 @@ exchange = ccxt.kraken({
 })
 
 SYMBOL = 'SOL/EUR'
-BUDGET_EUR = 35.0
+CAPITALE_INIZIALE = 100.0
+BUDGET_BASE_EUR = 35.0
 RSI_PERIODO = 14
 RSI_SOGLIA_BUY = 28.0
 STOP_LOSS_INIZIALE = -0.015
@@ -44,6 +45,12 @@ def salva_stato(stato):
     with open(FILE_STATO, 'w') as f:
         json.dump(stato, f)
 
+def calcola_budget_dinamico(eur_disponibili):
+    """Usa 35 € base + il 100% dei profitti sopra i 100 € (con tetto max al 90% del saldo)."""
+    profitto_accumulato = max(0.0, eur_disponibili - CAPITALE_INIZIALE)
+    budget_teorico = BUDGET_BASE_EUR + profitto_accumulato
+    return round(min(budget_teorico, eur_disponibili * 0.90), 2)
+
 def esegui_limit_o_market(side, quantita, prezzo_rif):
     """Tenta un ordine Limit Maker (0.40% fee) per 20 secondi; se non eseguito, passa a Market."""
     try:
@@ -60,7 +67,7 @@ def esegui_limit_o_market(side, quantita, prezzo_rif):
 
         stato_ord = exchange.fetch_order(ordine['id'], SYMBOL)
         if stato_ord['status'] == 'closed':
-            print(f"Ordine Limit Maker eseguito al 100% con commissione ridotta!")
+            print("Ordine Limit Maker eseguito al 100% con commissione ridotta!")
             return stato_ord
 
         exchange.cancel_order(ordine['id'], SYMBOL)
@@ -86,7 +93,6 @@ def esegui_bot():
 
     print(f"=== CONTROLLO KRAKEN SOL/EUR ({ora_italia.strftime('%Y-%m-%d %H:%M')}) ===")
 
-    # Cancella eventuali ordini aperti rimasti appesi
     try:
         ordini_aperti = exchange.fetch_open_orders(SYMBOL)
         for o in ordini_aperti:
@@ -105,9 +111,11 @@ def esegui_bot():
     eur_disponibili = float(bilancio['free'].get('EUR', 0.0))
     sol_posseduti = float(bilancio['free'].get('SOL', 0.0))
     valore_sol_eur = sol_posseduti * prezzo_attuale
+    budget_attuale = calcola_budget_dinamico(eur_disponibili)
 
     print(f"Prezzo SOL/EUR: {prezzo_attuale:.2f} € | RSI(14) 15m: {rsi_attuale:.2f}")
     print(f"Saldo: {eur_disponibili:.2f} € liberi | {sol_posseduti:.4f} SOL (~{valore_sol_eur:.2f} €)")
+    print(f"Quota operativa calcolata: {budget_attuale:.2f} € (35 € base + profitti sopra 100 €)")
 
     if valore_sol_eur > 10.0:
         trades = exchange.fetch_my_trades(SYMBOL, limit=5)
@@ -157,11 +165,11 @@ def esegui_bot():
             return
 
         if 8 <= ora_italia.hour < 21:
-            if rsi_attuale < RSI_SOGLIA_BUY and eur_disponibili >= BUDGET_EUR:
-                quantita_sol = round(BUDGET_EUR / prezzo_attuale, 4)
+            if rsi_attuale < RSI_SOGLIA_BUY and budget_attuale >= 15.0:
+                quantita_sol = round(budget_attuale / prezzo_attuale, 4)
                 stato['prezzo_picco'] = prezzo_attuale
                 salva_stato(stato)
-                print(f">>> SEGNALE ACQUISTO (RSI {rsi_attuale:.2f} < {RSI_SOGLIA_BUY}): compro {quantita_sol} SOL (~{BUDGET_EUR} €)")
+                print(f">>> SEGNALE ACQUISTO (RSI {rsi_attuale:.2f} < {RSI_SOGLIA_BUY}): compro {quantita_sol} SOL (~{budget_attuale:.2f} €)")
                 ordine = esegui_limit_o_market('buy', quantita_sol, prezzo_attuale)
                 print(f"Ordine acquisto completato: {ordine['id']}")
             else:
