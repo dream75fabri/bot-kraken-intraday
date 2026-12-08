@@ -1,5 +1,6 @@
 import os
 import json
+import time
 import ccxt
 import pandas as pd
 from datetime import datetime
@@ -16,7 +17,7 @@ BUDGET_EUR = 35.0
 RSI_PERIODO = 14
 RSI_SOGLIA_BUY = 28.0
 STOP_LOSS_INIZIALE = -0.015
-TRAILING_ATTIVAZIONE = 0.010
+TRAILING_ATTIVAZIONE = 0.022
 TRAILING_DISTANZA = 0.006
 MAX_STOP_GIORNALIERI = 2
 FILE_STATO = 'stato_kraken.json'
@@ -43,12 +44,55 @@ def salva_stato(stato):
     with open(FILE_STATO, 'w') as f:
         json.dump(stato, f)
 
+def esegui_limit_o_market(side, quantita, prezzo_rif):
+    """Tenta un ordine Limit Maker (0.40% fee) per 20 secondi; se non eseguito, passa a Market."""
+    try:
+        ticker = exchange.fetch_ticker(SYMBOL)
+        if side == 'buy':
+            prezzo_limit = round(float(ticker['bid'] or prezzo_rif), 2)
+            ordine = exchange.create_limit_buy_order(SYMBOL, quantita, prezzo_limit, {'postOnly': True})
+        else:
+            prezzo_limit = round(float(ticker['ask'] or prezzo_rif), 2)
+            ordine = exchange.create_limit_sell_order(SYMBOL, quantita, prezzo_limit, {'postOnly': True})
+
+        print(f"Ordine Limit Maker ({side}) inserito a {prezzo_limit:.2f} € (ID: {ordine['id']}). Attendo 20s...")
+        time.sleep(20)
+
+        stato_ord = exchange.fetch_order(ordine['id'], SYMBOL)
+        if stato_ord['status'] == 'closed':
+            print(f"Ordine Limit Maker eseguito al 100% con commissione ridotta!")
+            return stato_ord
+
+        exchange.cancel_order(ordine['id'], SYMBOL)
+        residuo = round(quantita - float(stato_ord.get('filled', 0.0)), 4)
+        if residuo > 0.01:
+            print(f"Limit non completato in 20s, eseguo residuo ({residuo} SOL) a Market...")
+            if side == 'buy':
+                return exchange.create_market_buy_order(SYMBOL, residuo)
+            else:
+                return exchange.create_market_sell_order(SYMBOL, residuo)
+        return stato_ord
+    except Exception as e:
+        print(f"Fallback a Market per sicurezza ({e})")
+        if side == 'buy':
+            return exchange.create_market_buy_order(SYMBOL, quantita)
+        else:
+            return exchange.create_market_sell_order(SYMBOL, quantita)
+
 def esegui_bot():
     ora_italia = datetime.now(ZoneInfo("Europe/Rome"))
     oggi_str = ora_italia.strftime('%Y-%m-%d')
     stato = carica_stato(oggi_str)
 
     print(f"=== CONTROLLO KRAKEN SOL/EUR ({ora_italia.strftime('%Y-%m-%d %H:%M')}) ===")
+
+    # Cancella eventuali ordini aperti rimasti appesi
+    try:
+        ordini_aperti = exchange.fetch_open_orders(SYMBOL)
+        for o in ordini_aperti:
+            exchange.cancel_order(o['id'], SYMBOL)
+    except Exception:
+        pass
 
     ohlcv = exchange.fetch_ohlcv(SYMBOL, timeframe='15m', limit=100)
     df = pd.DataFrame(ohlcv, columns=['timestamp', 'open', 'high', 'low', 'close', 'volume'])
@@ -86,22 +130,22 @@ def esegui_bot():
         trailing_scattato = (rendimento_picco >= TRAILING_ATTIVAZIONE) and (ritracciamento_da_picco >= TRAILING_DISTANZA)
 
         if chiusura_serale or stop_loss_scattato or trailing_scattato:
-            if chiusura_serale:
-                motivo = "Chiusura serale 22:00"
-            elif trailing_scattato:
-                motivo = f"Trailing Stop attivato (picco +{rendimento_picco*100:.2f}%)"
-            else:
-                motivo = "Stop Loss (-1.5%)"
-                stato['stop_oggi'] += 1
-
             stato['prezzo_picco'] = 0.0
-            salva_stato(stato)
-
-            print(f">>> SEGNALE VENDITA ({motivo}): vendo {sol_posseduti:.4f} SOL")
-            ordine = exchange.create_market_sell_order(SYMBOL, sol_posseduti)
-            print(f"Ordine vendita eseguito: {ordine['id']}")
+            if trailing_scattato:
+                motivo = f"Trailing Stop attivato (picco +{rendimento_picco*100:.2f}%)"
+                salva_stato(stato)
+                print(f">>> SEGNALE VENDITA ({motivo}): vendo {sol_posseduti:.4f} SOL")
+                ordine = esegui_limit_o_market('sell', sol_posseduti, prezzo_attuale)
+            else:
+                motivo = "Chiusura serale 22:00" if chiusura_serale else "Stop Loss (-1.5%)"
+                if stop_loss_scattato:
+                    stato['stop_oggi'] += 1
+                salva_stato(stato)
+                print(f">>> SEGNALE VENDITA IMMEDIATA ({motivo}): vendo {sol_posseduti:.4f} SOL")
+                ordine = exchange.create_market_sell_order(SYMBOL, sol_posseduti)
+            print(f"Ordine vendita completato: {ordine['id']}")
         else:
-            stato_trailing = "ATTIVO" if rendimento_picco >= TRAILING_ATTIVAZIONE else "In attesa di +1.0%"
+            stato_trailing = "ATTIVO" if rendimento_picco >= TRAILING_ATTIVAZIONE else "In attesa di +2.2%"
             print(f"Mantengo posizione | Trailing Stop: {stato_trailing}")
 
     else:
@@ -118,8 +162,8 @@ def esegui_bot():
                 stato['prezzo_picco'] = prezzo_attuale
                 salva_stato(stato)
                 print(f">>> SEGNALE ACQUISTO (RSI {rsi_attuale:.2f} < {RSI_SOGLIA_BUY}): compro {quantita_sol} SOL (~{BUDGET_EUR} €)")
-                ordine = exchange.create_market_buy_order(SYMBOL, quantita_sol)
-                print(f"Ordine acquisto eseguito: {ordine['id']}")
+                ordine = esegui_limit_o_market('buy', quantita_sol, prezzo_attuale)
+                print(f"Ordine acquisto completato: {ordine['id']}")
             else:
                 print("Nessun segnale di ingresso (RSI non in ipervenduto).")
         else:
