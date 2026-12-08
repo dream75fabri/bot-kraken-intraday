@@ -1,18 +1,15 @@
-name: Bot Kraken Intraday SOL
+name: Bot Kraken Intraday Pro
 
 on:
   schedule:
-    - cron: '*/15 7-21 * * *'
+    - cron: '*/5 * * * *'
   workflow_dispatch:
-
-permissions:
-  contents: write
 
 jobs:
   run-kraken-bot:
     runs-on: ubuntu-latest
     steps:
-      - name: Scarica il codice
+      - name: Scarica codice
         uses: actions/checkout@v4
 
       - name: Configura Python
@@ -21,20 +18,10 @@ jobs:
           python-version: '3.11'
 
       - name: Installa librerie
-        run: pip install ccxt pandas numpy
+        run: pip install ccxt pandas
 
-      - name: Avvia Bot Kraken SOL
+      - name: Avvia Bot Kraken Pro
         env:
           KRAKEN_KEY: ${{ secrets.KRAKEN_KEY }}
           KRAKEN_SECRET: ${{ secrets.KRAKEN_SECRET }}
         run: python bot_kraken.py
-
-      - name: Salva memoria Trailing Stop
-        run: |
-          if [ -f stato_kraken.json ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add stato_kraken.json
-            git diff --staged --quiet || git commit -m "Aggiorna stato trailing stop"
-            git push
-          fi
